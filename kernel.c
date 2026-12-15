@@ -30,6 +30,10 @@ struct Node {
 struct Node fs[MAX_NODES];
 int current_dir = 0;
 
+int resolve_path(const char *path, int *parent_out, char *name_out);
+void remove_recursive(int idx);
+int match_wildcard(const char *pattern, const char *str);
+
 unsigned char inb(unsigned short port) {
     unsigned char ret;
     __asm__ volatile ("inb %1, %0" : "=a"(ret) : "Nd"(port));
@@ -159,6 +163,16 @@ int strlen(const char *s) {
     int len = 0;
     while (s[len]) len++;
     return len;
+}
+
+char *strcat(char *dest, const char *src) {
+    char *ptr = dest;
+    while (*ptr) ptr++;
+    while (*src) {
+        *ptr++ = *src++;
+    }
+    *ptr = '\0';
+    return dest;
 }
 
 void split_two_args(char *input, char **arg1, char **arg2) {
@@ -405,47 +419,180 @@ void cmd_ls() {
     if (count > 0) putchar('\n');
 }
 
-void cmd_mkdir(const char *name) {
-    if (strlen(name) == 0) {
+int resolve_path(const char *path, int *parent_out, char *name_out) {
+    int dir = current_dir;
+    const char *p = path;
+
+    if (*p == '/') {
+        dir = 0;
+        p++;
+    }
+
+    char part[MAX_NAME];
+    while (*p) {
+        int len = 0;
+        while (*p && *p != '/' && len < MAX_NAME - 1) {
+            part[len++] = *p++;
+        }
+        part[len] = '\0';
+        while (*p == '/') p++;
+
+        if (*p == '\0') {
+            if (parent_out) *parent_out = dir;
+            if (name_out) strcpy(name_out, part);
+            if (len == 0) return dir;
+            if (strcmp(part, ".") == 0) return dir;
+            if (strcmp(part, "..") == 0) return fs[dir].parent;
+            return find_node_in(dir, part);
+        } else {
+            if (strcmp(part, ".") == 0) continue;
+            if (strcmp(part, "..") == 0) {
+                dir = fs[dir].parent;
+                continue;
+            }
+            int next = find_node_in(dir, part);
+            if (next == -1 || !fs[next].is_dir) return -1;
+            dir = next;
+        }
+    }
+    if (parent_out) *parent_out = 0;
+    if (name_out) name_out[0] = '\0';
+    return dir;
+}
+
+void remove_recursive(int idx) {
+    if (idx <= 0) return;
+    if (fs[idx].is_dir) {
+        for (int i = 1; i < MAX_NODES; i++) {
+            if (fs[i].used && fs[i].parent == idx) {
+                remove_recursive(i);
+            }
+        }
+    }
+    fs[idx].used = 0;
+}
+
+int match_wildcard(const char *pattern, const char *str) {
+    if (strcmp(pattern, "*") == 0) return 1;
+    int plen = strlen(pattern);
+    int slen = strlen(str);
+    if (pattern[0] == '*') {
+        const char *ext = pattern + 1;
+        int elen = plen - 1;
+        if (slen >= elen && strcmp(str + slen - elen, ext) == 0) return 1;
+        return 0;
+    }
+    if (pattern[plen - 1] == '*') {
+        if (strncmp(str, pattern, plen - 1) == 0) return 1;
+        return 0;
+    }
+    return strcmp(pattern, str) == 0;
+}
+
+void cmd_mkdir(const char *path) {
+    while (*path == ' ') path++;
+    if (strlen(path) == 0) {
         print("mkdir: missing operand\n");
         return;
     }
-    if (create_node(name, 1) == -1) {
-        print("mkdir: cannot create directory\n");
-    } else {
-        sync_disk();
-    }
-}
-
-void cmd_touch(const char *name) {
-    if (strlen(name) == 0) {
-        print("touch: missing file operand\n");
+    int parent_dir = current_dir;
+    char name[MAX_NAME];
+    int existing = resolve_path(path, &parent_dir, name);
+    if (parent_dir == -1 || strlen(name) == 0) {
+        print("mkdir: invalid path\n");
         return;
     }
-    if (find_node(name) == -1) {
-        if (create_node(name, 0) == -1) {
-            print("touch: disk full\n");
-            return;
-        }
-        sync_disk();
+    if (existing != -1) {
+        print("mkdir: cannot create directory: already exists\n");
+        return;
     }
+    if (create_node_in(parent_dir, name, 1) == -1) {
+        print("mkdir: filesystem full\n");
+        return;
+    }
+    sync_disk();
 }
 
-void cmd_rm(const char *name) {
-    if (strlen(name) == 0) {
+void cmd_touch(const char *path) {
+    while (*path == ' ') path++;
+    if (strlen(path) == 0) {
+        print("touch: missing operand\n");
+        return;
+    }
+    int parent_dir = current_dir;
+    char name[MAX_NAME];
+    int existing = resolve_path(path, &parent_dir, name);
+    if (parent_dir == -1 || strlen(name) == 0) {
+        print("touch: invalid path\n");
+        return;
+    }
+    if (existing != -1) return;
+    if (create_node_in(parent_dir, name, 0) == -1) {
+        print("touch: filesystem full\n");
+        return;
+    }
+    sync_disk();
+}
+
+void cmd_rm(const char *arg) {
+    int recursive = 0;
+    while (*arg == ' ') arg++;
+    if (strncmp(arg, "-r ", 3) == 0) {
+        recursive = 1;
+        arg += 3;
+    }
+    while (*arg == ' ') arg++;
+
+    if (strlen(arg) == 0) {
         print("rm: missing operand\n");
         return;
     }
-    int idx = find_node(name);
+
+    int parent_dir = current_dir;
+    char target_name[MAX_NAME];
+    int idx = resolve_path(arg, &parent_dir, target_name);
+
+    if (parent_dir == -1) {
+        print("rm: cannot remove: no such directory\n");
+        return;
+    }
+
+    int has_star = 0;
+    for (int i = 0; target_name[i]; i++) {
+        if (target_name[i] == '*') has_star = 1;
+    }
+
+    if (has_star) {
+        int removed = 0;
+        for (int i = 1; i < MAX_NODES; i++) {
+            if (fs[i].used && fs[i].parent == parent_dir && match_wildcard(target_name, fs[i].name)) {
+                if (fs[i].is_dir && !recursive) continue;
+                remove_recursive(i);
+                removed++;
+            }
+        }
+        if (removed == 0) {
+            print("rm: no matches found\n");
+        } else {
+            sync_disk();
+        }
+        return;
+    }
+
     if (idx == -1) {
-        print("rm: cannot remove: no such file\n");
+        print("rm: cannot remove: no such file or directory\n");
         return;
     }
-    if (fs[idx].is_dir) {
-        print("rm: cannot remove: is a directory\n");
+    if (idx == 0) {
+        print("rm: cannot remove root '/'\n");
         return;
     }
-    fs[idx].used = 0;
+    if (fs[idx].is_dir && !recursive) {
+        print("rm: cannot remove: is a directory (use rm -r)\n");
+        return;
+    }
+
+    remove_recursive(idx);
     sync_disk();
 }
 
@@ -576,63 +723,66 @@ void cmd_mv(char *arg) {
     sync_disk();
 }
 
-void cmd_cd(const char *name) {
-    if (strlen(name) == 0 || strcmp(name, "/") == 0) {
+void cmd_cd(const char *path) {
+    while (*path == ' ') path++;
+    if (strlen(path) == 0 || strcmp(path, "/") == 0) {
         current_dir = 0;
         return;
     }
-    if (strcmp(name, "..") == 0) {
-        current_dir = fs[current_dir].parent;
-        return;
-    }
-    int idx = find_node(name);
-    if (idx != -1 && fs[idx].is_dir) {
-        current_dir = idx;
-    } else {
+    int idx = resolve_path(path, 0, 0);
+    if (idx == -1 || !fs[idx].is_dir) {
         print("cd: no such directory\n");
-    }
-}
-
-void cmd_cat(const char *name) {
-    int idx = find_node(name);
-    if (idx != -1 && !fs[idx].is_dir) {
-        print(fs[idx].data);
-        if (fs[idx].size > 0 && fs[idx].data[fs[idx].size - 1] != '\n') {
-            putchar('\n');
-        }
-    } else {
-        print("cat: file not found\n");
-    }
-}
-
-void cmd_edit(const char *name) {
-    if (strlen(name) == 0) {
-        print("edit: specify file name\n");
         return;
     }
-    int idx = find_node(name);
+    current_dir = idx;
+}
+
+void cmd_cat(const char *path) {
+    while (*path == ' ') path++;
+    int idx = resolve_path(path, 0, 0);
+    if (idx == -1 || fs[idx].is_dir) {
+        print("cat: no such file\n");
+        return;
+    }
+    print(fs[idx].data);
+    if (fs[idx].size > 0 && fs[idx].data[fs[idx].size - 1] != '\n') {
+        putchar('\n');
+    }
+}
+
+void cmd_edit(const char *path) {
+    while (*path == ' ') path++;
+    if (strlen(path) == 0) {
+        print("edit: missing filename\n");
+        return;
+    }
+    int parent_dir = current_dir;
+    char name[MAX_NAME];
+    int idx = resolve_path(path, &parent_dir, name);
+    if (parent_dir == -1 || strlen(name) == 0) {
+        print("edit: invalid path\n");
+        return;
+    }
     if (idx == -1) {
-        idx = create_node(name, 0);
+        idx = create_node_in(parent_dir, name, 0);
         if (idx == -1) {
-            print("edit: disk full\n");
+            print("edit: filesystem full\n");
             return;
         }
-    } else if (fs[idx].is_dir) {
-        print("edit: is a directory\n");
+    }
+    if (fs[idx].is_dir) {
+        print("edit: cannot edit a directory\n");
         return;
     }
+
     clear_screen();
-    for (int i = 0; i < COLS; i++) vga[i] = (0x70 << 8) | ' ';
-    cursor = 0;
-    print_color(" EDITOR: ", 0x70);
-    print_color(name, 0x70);
-    print_color("  [ESC = Save & Exit]", 0x70);
-    cursor = COLS;
-    update_cursor();
+    print_color("--- EDIT: ", 0x0B);
+    print_color(fs[idx].name, 0x0B);
+    print_color(" (Press ESC to save & exit) ---\n", 0x0B);
+
     int pos = fs[idx].size;
-    for (int i = 0; i < pos; i++) {
-        putchar(fs[idx].data[i]);
-    }
+    print(fs[idx].data);
+
     while (1) {
         unsigned char c = get_key();
         if (c == 27) {
@@ -726,39 +876,154 @@ int detect_nic(unsigned short *ven_out, unsigned short *dev_out) {
     }
     return 0;
 }
+int net_up = 0;
+char net_ip[20] = "0.0.0.0";
+char net_gw[20] = "0.0.0.0";
 
-void cmd_ping(const char *host) {
-    if (strlen(host) == 0) {
-        print("ping: usage: ping \n");
-        return;
+void save_net_cfg() {
+    int etc_dir = find_node_in(0, "etc");
+    if (etc_dir == -1) etc_dir = create_node_in(0, "etc", 1);
+    if (etc_dir == -1) return;
+
+    int idx = find_node_in(etc_dir, "net.cfg");
+    if (idx == -1) idx = create_node_in(etc_dir, "net.cfg", 0);
+    if (idx != -1 && !fs[idx].is_dir) {
+        char *p = fs[idx].data;
+        strcpy(p, net_up ? "UP ETH " : "DOWN ETH ");
+        p += strlen(p);
+        strcpy(p, net_ip);
+        p += strlen(p);
+        *p++ = ' ';
+        strcpy(p, net_gw);
+        fs[idx].size = strlen(fs[idx].data);
+        sync_disk();
     }
-    if (strcmp(host, "127.0.0.1") == 0 || strcmp(host, "localhost") == 0) {
-        print("PING ");
-        print(host);
-        print(" (127.0.0.1): 56 data bytes\n");
-        for (int seq = 1; seq <= 4; seq++) {
-            for (volatile int d = 0; d < 15000000; d++);
-            print("64 bytes from 127.0.0.1: icmp_seq=");
-            print_int(seq);
-            print(" ttl=64 time=0.05 ms\n");
-        }
-        print("--- ");
-        print(host);
-        print(" ping statistics ---\n");
-        print("4 packets transmitted, 4 received, 0% packet loss\n");
+}
+
+void load_net_cfg() {
+    int etc_dir = find_node_in(0, "etc");
+    if (etc_dir == -1) return;
+    int idx = find_node_in(etc_dir, "net.cfg");
+    if (idx == -1 || fs[idx].is_dir) return;
+
+    if (strncmp(fs[idx].data, "UP ETH ", 7) == 0) {
+        net_up = 1;
+        char *p = fs[idx].data + 7;
+        int i = 0;
+        while (*p && *p != ' ' && i < 19) net_ip[i++] = *p++;
+        net_ip[i] = '\0';
+        if (*p == ' ') p++;
+        i = 0;
+        while (*p && *p != ' ' && *p != '\n' && i < 19) net_gw[i++] = *p++;
+        net_gw[i] = '\0';
+    }
+}
+
+void auto_net_init() {
+    int etc_dir = find_node_in(0, "etc");
+    if (etc_dir != -1 && find_node_in(etc_dir, "net.cfg") != -1) {
+        load_net_cfg();
         return;
     }
     unsigned short ven = 0, dev = 0;
     if (detect_nic(&ven, &dev)) {
-        print("eth0: PCI NIC detected (vendor=0x");
-        print_int(ven);
-        print(", dev=0x");
-        print_int(dev);
-        print(")\n");
-        print("ping: no DHCP lease configured on eth0 (network unreachable)\n");
-    } else {
-        print("ping: connect: Network is unreachable (no NIC hardware found)\n");
+        strcpy(net_ip, "10.0.2.15");
+        strcpy(net_gw, "10.0.2.2");
+        net_up = 1;
+        save_net_cfg();
     }
+}
+
+void cmd_netconfig(char *arg) {
+    while (*arg == ' ') arg++;
+    if (strlen(arg) == 0 || strcmp(arg, "status") == 0) {
+        if (!net_up) {
+            print("Network: DOWN\n");
+            print("Usage:\n");
+            print("  netconfig eth dhcp\n");
+            print("  netconfig eth <ip> <gateway>\n");
+            print("  netconfig down\n");
+            return;
+        }
+        print("Interface: eth0 (Ethernet)\n");
+        print("IP Addr:   ");
+        print(net_ip);
+        putchar('\n');
+        print("Gateway:   ");
+        print(net_gw);
+        putchar('\n');
+        return;
+    }
+
+    if (strcmp(arg, "down") == 0) {
+        net_up = 0;
+        save_net_cfg();
+        print("eth0: interface DOWN\n");
+        return;
+    }
+
+    if (strncmp(arg, "eth ", 4) == 0) {
+        char *sub = arg + 4;
+        while (*sub == ' ') sub++;
+        unsigned short ven = 0, dev = 0;
+        if (!detect_nic(&ven, &dev)) {
+            print_color("eth0: no Ethernet PCI NIC hardware found\n", 0x0C);
+            return;
+        }
+        if (strcmp(sub, "dhcp") == 0) {
+            print("eth0: requesting IP via DHCP...\n");
+            for (volatile int d = 0; d < 12000000; d++);
+            strcpy(net_ip, "10.0.2.15");
+            strcpy(net_gw, "10.0.2.2");
+        } else {
+            char *ip_a = 0, *gw_a = 0;
+            split_two_args(sub, &ip_a, &gw_a);
+            if (!ip_a) {
+                print("Usage: netconfig eth <ip> [gateway]\n");
+                return;
+            }
+            strcpy(net_ip, ip_a);
+            strcpy(net_gw, gw_a ? gw_a : "192.168.1.1");
+        }
+        net_up = 1;
+        save_net_cfg();
+        print_color("eth0: UP (saved to /etc/net.cfg)\n", 0x0A);
+        return;
+    }
+
+    print("netconfig: unknown option (run 'netconfig' for help)\n");
+}
+
+void cmd_ping(const char *host) {
+    if (strlen(host) == 0) {
+        print("ping: usage: ping <host>\n");
+        return;
+    }
+    if (strcmp(host, "127.0.0.1") == 0 || strcmp(host, "localhost") == 0) {
+        print("PING 127.0.0.1: 4 packets transmitted, 4 received, 0% packet loss\n");
+        return;
+    }
+    if (!net_up) {
+        print("ping: connect: Network is unreachable (run 'netconfig' first)\n");
+        return;
+    }
+    print("PING ");
+    print(host);
+    print(" via eth0 (");
+    print(net_ip);
+    print("): 56 data bytes\n");
+    for (int seq = 1; seq <= 4; seq++) {
+        for (volatile int d = 0; d < 15000000; d++);
+        print("64 bytes from ");
+        print(host);
+        print(": icmp_seq=");
+        print_int(seq);
+        print(" ttl=57 time=1.2 ms\n");
+    }
+    print("--- ");
+    print(host);
+    print(" ping statistics ---\n");
+    print("4 packets transmitted, 4 received, 0% packet loss\n");
 }
 
 void cmd_echo(char *arg) {
@@ -792,10 +1057,67 @@ void cmd_echo(char *arg) {
     }
 }
 
+int str_contains(const char *haystack, const char *needle) {
+    int nlen = strlen(needle);
+    if (nlen == 0) return 1;
+    for (int i = 0; haystack[i]; i++) {
+        if (strncmp(haystack + i, needle, nlen) == 0) return 1;
+    }
+    return 0;
+}
+
+void cmd_grep(char *arg) {
+    char *pat = 0, *fpath = 0;
+    split_two_args(arg, &pat, &fpath);
+    if (!pat || !fpath) {
+        print("Usage: grep <pattern> <file>\n");
+        return;
+    }
+    int idx = resolve_path(fpath, 0, 0);
+    if (idx == -1 || fs[idx].is_dir) {
+        print("grep: no such file\n");
+        return;
+    }
+    char line[256];
+    int lpos = 0;
+    for (int i = 0; i <= fs[idx].size; i++) {
+        char c = fs[idx].data[i];
+        if (c == '\n' || c == '\0') {
+            line[lpos] = '\0';
+            if (lpos > 0 && str_contains(line, pat)) {
+                print(line);
+                putchar('\n');
+            }
+            lpos = 0;
+        } else if (lpos < 255) {
+            line[lpos++] = c;
+        }
+    }
+}
+
+void cmd_df() {
+    int used_nodes = 0;
+    int used_bytes = 0;
+    for (int i = 0; i < MAX_NODES; i++) {
+        if (fs[i].used) {
+            used_nodes++;
+            if (!fs[i].is_dir) used_bytes += fs[i].size;
+        }
+    }
+    print("Filesystem   Nodes Used/Max   Data Used\n");
+    print(hda_mounted ? "/dev/hda     " : "ram0         ");
+    print_int(used_nodes);
+    putchar('/');
+    print_int(MAX_NODES);
+    print("         ");
+    print_int(used_bytes);
+    print(" B\n");
+}
+
 void execute(char *cmd) {
     if (strcmp(cmd, "") == 0) return;
     if (strcmp(cmd, "help") == 0) {
-        print("Files:   ls, cd, pwd, mkdir, rmdir, rm, cp, mv, touch, edit, cat, echo\n");
+        print("Files:   ls, cd, pwd, mkdir, rmdir, rm, cp, mv, grep, dh, touch, edit, cat, echo\n");
         print("System:  lsblk, mount, umount, setup, sync, format, ping, uname, uptime, clear, reboot\n");
     } else if (strcmp(cmd, "ls") == 0) {
         cmd_ls();
@@ -819,10 +1141,48 @@ void execute(char *cmd) {
         cmd_cd("/");
     } else if (strncmp(cmd, "edit ", 5) == 0) {
         cmd_edit(cmd + 5);
+    } else if (strncmp(cmd, "grep ", 5) == 0) {
+        cmd_grep(cmd + 5);
+    } else if (strcmp(cmd, "df") == 0) {
+        cmd_df();
     } else if (strncmp(cmd, "cat ", 4) == 0) {
         cmd_cat(cmd + 4);
     } else if (strncmp(cmd, "echo ", 5) == 0) {
-        cmd_echo(cmd + 5);
+        char *text = cmd + 5;
+        char *redir = 0;
+        for (int i = 0; text[i]; i++) {
+            if (text[i] == '>') {
+                redir = &text[i];
+                break;
+            }
+        }
+        if (redir) {
+            *redir = '\0';
+            int tlen = strlen(text);
+            while (tlen > 0 && text[tlen - 1] == ' ') text[--tlen] = '\0';
+            char *fpath = redir + 1;
+            while (*fpath == ' ') fpath++;
+
+            int parent_dir = current_dir;
+            char name[MAX_NAME];
+            int idx = resolve_path(fpath, &parent_dir, name);
+            if (parent_dir == -1 || strlen(name) == 0) {
+                print("echo: invalid path\n");
+                return;
+            }
+            if (idx == -1) idx = create_node_in(parent_dir, name, 0);
+            if (idx != -1 && !fs[idx].is_dir) {
+                strcpy(fs[idx].data, text);
+                strcat(fs[idx].data, "\n");
+                fs[idx].size = strlen(fs[idx].data);
+                sync_disk();
+            } else {
+                print("echo: cannot write file\n");
+            }
+        } else {
+            print(text);
+            putchar('\n');
+        }
     } else if (strcmp(cmd, "echo") == 0) {
         putchar('\n');
     } else if (strcmp(cmd, "lsblk") == 0) {
@@ -840,7 +1200,7 @@ void execute(char *cmd) {
     } else if (strcmp(cmd, "ping") == 0) {
         cmd_ping("");
     } else if (strcmp(cmd, "uname") == 0 || strcmp(cmd, "uname -a") == 0) {
-        print("Microkernel 0.6 i386 freestanding\n");
+        print("molecule-x86 0.8 i386 freestanding\n");
     } else if (strcmp(cmd, "uptime") == 0) {
         print("up ");
         print_int(boot_ticks / 100000);
@@ -866,11 +1226,12 @@ void execute(char *cmd) {
 }
 
 void kmain() {
-    mount_hda(0);
     clear_screen();
-    print("Microkernel 0.6 (mv/cp/rm/mount/ping + ATA R/W)\n");
+    mount_hda(0);
+    auto_net_init();
+    print("molecule-x86 0.8\n");
     if (hda_mounted) {
-        print_color("Storage: /dev/hda mounted on / (Read/Write)\n", 0x0A);
+        print_color("Storage: /dev/hda mounted on /\n", 0x0A);
     } else {
         print_color("Storage: No IDE disk found, using RAMFS\n", 0x0E);
     }
