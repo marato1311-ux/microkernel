@@ -1,5 +1,5 @@
-# microkernel
-A microkernel project
+# moleculos
+A moleculos project
 ## Built-in Commands
 
 ### Files and Directories
