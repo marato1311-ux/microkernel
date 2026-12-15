@@ -1,5 +1,5 @@
-# moleculeos
-A moleculeos project
+# molecule-x86
+A molecule-x86 project
 ## Built-in Commands
 
 ### Files and Directories
