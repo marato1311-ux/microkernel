@@ -9,7 +9,7 @@ A molecule-x86 project
 * `mkdir <dir>` — create a new directory
 * `rmdir <dir>` — remove an empty directory
 * `touch <file>` — create an empty file
-* `rm <file>` — remove a file
+* `rm [-r] <directory>` — remove a file, directory recursively (`-r`)
 * `cp <src> <dst>` — copy a file
 * `mv <src> <dst>` — rename or move a file/directory
 * `cat <file>` — print file contents
@@ -29,3 +29,4 @@ A molecule-x86 project
 * `clear` — clear the terminal screen
 * `reboot` — reboot the system
 * `help` — display available commands
+* `netconfig [eth dhcp | eth <ip> [gw] | down]` — configure Ethernet `eth0`
