@@ -1,5 +1,5 @@
-# moleculos
-A moleculos project
+# moleculeos
+A moleculeos project
 ## Built-in Commands
 
 ### Files and Directories
