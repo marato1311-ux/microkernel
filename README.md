@@ -15,7 +15,8 @@ A molecule-x86 project
 * `cat <file>` — print file contents
 * `echo <text>` — print text (`echo text > file` to write text to a file)
 * `edit <file>` — open full-screen text editor (`ESC` to save and exit)
-
+* `grep <pattern> <path>` — search for matching text lines inside a file
+* `df` — display filesystem node and storage space usage
 ### System, Storage and Network
 * `lsblk` — list block devices (`hda`, `hdb`, `ram0`)
 * `mount [dev]` — show mount status or mount `/dev/hda`
